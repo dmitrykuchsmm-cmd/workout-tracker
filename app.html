@@ -8,6 +8,7 @@
   <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
   <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
     input[type=number]::-webkit-outer-spin-button,
@@ -25,22 +26,12 @@
     const { useState, useEffect, useCallback } = React;
     const { createRoot } = ReactDOM;
 
+    // ── SUPABASE ───────────────────────────────────────────────────────────
+    const SUPABASE_URL      = 'YOUR_SUPABASE_URL';
+    const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
     // ── CONSTANTS ──────────────────────────────────────────────────────────
-    const STORE_KEY = 'wt:v2';
-
-    const DEFAULT_PROFILE = {
-      name: '',
-      sex: 'male',
-      age: 31,
-      startWeight: 139,
-      goalMin: 130,
-      goalMax: 135,
-      kcalTarget: 2450,
-      proteinTarget: 190,
-      cardioPerWeek: 6,
-      strengthPerWeek: 3,
-    };
-
     const PLAN = {
       A: {
         label: 'День A',
@@ -110,20 +101,87 @@
 
     function autoProtein(weight) { return Math.round(weight * 1.4); }
 
-    // ── STORAGE ────────────────────────────────────────────────────────────
+    // ── DB MAPPING ─────────────────────────────────────────────────────────
+    function profileToDb(p) {
+      return {
+        name:              p.name || '',
+        sex:               p.sex || 'male',
+        age:               Number(p.age) || 0,
+        start_weight:      Number(p.startWeight) || 0,
+        goal_min:          Number(p.goalMin) || 0,
+        goal_max:          Number(p.goalMax) || 0,
+        kcal_target:       Number(p.kcalTarget) || 0,
+        protein_target:    Number(p.proteinTarget) || 0,
+        cardio_per_week:   Number(p.cardioPerWeek) || 6,
+        strength_per_week: Number(p.strengthPerWeek) || 3,
+      };
+    }
+
+    function dbToProfile(db) {
+      if (!db) return null;
+      return {
+        name:             db.name || '',
+        sex:              db.sex || 'male',
+        age:              db.age || 0,
+        startWeight:      db.start_weight || 0,
+        goalMin:          db.goal_min || 0,
+        goalMax:          db.goal_max || 0,
+        kcalTarget:       db.kcal_target || 0,
+        proteinTarget:    db.protein_target || 0,
+        cardioPerWeek:    db.cardio_per_week || 6,
+        strengthPerWeek:  db.strength_per_week || 3,
+      };
+    }
+
+    function reviewToDb(r) {
+      return {
+        id:         r.id,
+        week_start: r.weekStart,
+        notes:      r.notes || '',
+        body_feel:  r.bodyFeel || 3,
+        energy:     r.energy || 3,
+      };
+    }
+
+    function dbToReview(db) {
+      return {
+        id:        db.id,
+        weekStart: db.week_start,
+        notes:     db.notes || '',
+        bodyFeel:  db.body_feel || 3,
+        energy:    db.energy || 3,
+      };
+    }
+
+    function stripUserId(item) {
+      const { user_id, created_at, ...rest } = item;
+      return rest;
+    }
+
+    // ── DATA ───────────────────────────────────────────────────────────────
     function defaultData() {
       return { profile: null, weights: [], workouts: [], nutrition: [], cardio: [], reviews: [] };
     }
 
-    function loadData() {
-      try {
-        const raw = localStorage.getItem(STORE_KEY);
-        if (!raw) return defaultData();
-        return Object.assign(defaultData(), JSON.parse(raw));
-      } catch (_) { return defaultData(); }
+    async function loadAllData(userId) {
+      const [profileRes, weightsRes, workoutsRes, nutritionRes, cardioRes, reviewsRes] =
+        await Promise.all([
+          sb.from('profiles').select('*').eq('id', userId).maybeSingle(),
+          sb.from('weights').select('*').eq('user_id', userId),
+          sb.from('workouts').select('*').eq('user_id', userId),
+          sb.from('nutrition').select('*').eq('user_id', userId),
+          sb.from('cardio').select('*').eq('user_id', userId),
+          sb.from('reviews').select('*').eq('user_id', userId),
+        ]);
+      return {
+        profile:   dbToProfile(profileRes.data),
+        weights:   (weightsRes.data   || []).map(stripUserId),
+        workouts:  (workoutsRes.data  || []).map(stripUserId),
+        nutrition: (nutritionRes.data || []).map(stripUserId),
+        cardio:    (cardioRes.data    || []).map(stripUserId),
+        reviews:   (reviewsRes.data   || []).map(dbToReview),
+      };
     }
-
-    function saveData(d) { localStorage.setItem(STORE_KEY, JSON.stringify(d)); }
 
     // ── SVG CHARTS ─────────────────────────────────────────────────────────
     function LineChart({ entries, valueKey, color, goalMin, goalMax, h }) {
@@ -260,7 +318,6 @@
       }
 
       function calcKcal() {
-        // Mifflin-St Jeor BMR, moderate activity × 0.85 (deficit for recomp)
         const w = Number(form.startWeight);
         const age = Number(form.age);
         if (!w || !age) return;
@@ -299,14 +356,12 @@
       return (
         <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-indigo-50 flex items-center justify-center p-4">
           <div className="w-full max-w-sm">
-            {/* Logo */}
             <div className="text-center mb-8 fade-in">
               <div className="text-5xl mb-3">💪</div>
               <h1 className="text-2xl font-bold text-gray-900">Трекер тренировок</h1>
               <p className="text-gray-500 text-sm mt-1">Настройка займёт меньше минуты</p>
             </div>
 
-            {/* Progress dots */}
             <div className="flex justify-center gap-2 mb-6">
               {STEPS.map((s, i) => (
                 <div key={i} className={'transition-all duration-300 rounded-full ' +
@@ -314,7 +369,6 @@
               ))}
             </div>
 
-            {/* Card */}
             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 slide-in" key={step}>
               <div className="flex items-center gap-3 mb-5">
                 <span className="text-3xl">{STEPS[step].emoji}</span>
@@ -324,7 +378,6 @@
                 </div>
               </div>
 
-              {/* Step 0 — Personal */}
               {step === 0 && (
                 <div className="space-y-4">
                   <div>
@@ -338,9 +391,7 @@
                       {[['male', '♂ Мужской'], ['female', '♀ Женский']].map(([v, l]) => (
                         <button key={v} onClick={() => set('sex', v)}
                           className={'flex-1 py-3 rounded-xl text-sm font-medium border-2 transition-colors ' +
-                            (form.sex === v
-                              ? 'border-blue-500 bg-blue-50 text-blue-700'
-                              : 'border-gray-200 text-gray-500 hover:border-gray-300')}>
+                            (form.sex === v ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-500 hover:border-gray-300')}>
                           {l}
                         </button>
                       ))}
@@ -354,7 +405,6 @@
                 </div>
               )}
 
-              {/* Step 1 — Weight */}
               {step === 1 && (
                 <div className="space-y-4">
                   <div>
@@ -391,16 +441,12 @@
                 </div>
               )}
 
-              {/* Step 2 — Nutrition */}
               {step === 2 && (
                 <div className="space-y-4">
                   <div>
                     <div className="flex justify-between items-center mb-1.5">
                       <label className={labelCls + ' mb-0'}>Калории в день (ккал) <span className="text-red-400">*</span></label>
-                      <button onClick={calcKcal}
-                        className="text-xs text-blue-500 hover:text-blue-700 font-medium">
-                        Рассчитать авто
-                      </button>
+                      <button onClick={calcKcal} className="text-xs text-blue-500 hover:text-blue-700 font-medium">Рассчитать авто</button>
                     </div>
                     <input type="number" value={form.kcalTarget} onChange={e => set('kcalTarget', e.target.value)}
                       placeholder="2000" className={inputCls} />
@@ -408,10 +454,7 @@
                   <div>
                     <div className="flex justify-between items-center mb-1.5">
                       <label className={labelCls + ' mb-0'}>Белок в день (г) <span className="text-red-400">*</span></label>
-                      <button onClick={calcProtein}
-                        className="text-xs text-blue-500 hover:text-blue-700 font-medium">
-                        ~1.4г × вес
-                      </button>
+                      <button onClick={calcProtein} className="text-xs text-blue-500 hover:text-blue-700 font-medium">~1.4г × вес</button>
                     </div>
                     <input type="number" value={form.proteinTarget} onChange={e => set('proteinTarget', e.target.value)}
                       placeholder="150" className={inputCls} />
@@ -431,7 +474,6 @@
                 </div>
               )}
 
-              {/* Navigation */}
               <div className="flex gap-3 mt-6">
                 {step > 0 && (
                   <button onClick={() => setStep(s => s - 1)}
@@ -442,17 +484,13 @@
                 {step < STEPS.length - 1 ? (
                   <button onClick={() => setStep(s => s + 1)} disabled={!canNext()}
                     className={'flex-1 py-3 rounded-xl text-sm font-semibold transition-colors ' +
-                      (canNext()
-                        ? 'bg-blue-600 text-white hover:bg-blue-700'
-                        : 'bg-gray-100 text-gray-400 cursor-not-allowed')}>
+                      (canNext() ? 'bg-blue-600 text-white hover:bg-blue-700' : 'bg-gray-100 text-gray-400 cursor-not-allowed')}>
                     Далее →
                   </button>
                 ) : (
                   <button onClick={finish} disabled={!canNext()}
                     className={'flex-1 py-3 rounded-xl text-sm font-semibold transition-colors ' +
-                      (canNext()
-                        ? 'bg-green-600 text-white hover:bg-green-700'
-                        : 'bg-gray-100 text-gray-400 cursor-not-allowed')}>
+                      (canNext() ? 'bg-green-600 text-white hover:bg-green-700' : 'bg-gray-100 text-gray-400 cursor-not-allowed')}>
                     ✓ Начать
                   </button>
                 )}
@@ -460,7 +498,7 @@
             </div>
 
             <p className="text-center text-xs text-gray-400 mt-4">
-              Все данные хранятся только на устройстве
+              Данные сохраняются в облако 🔒
             </p>
           </div>
         </div>
@@ -482,7 +520,6 @@
               <h3 className="font-bold text-gray-900 text-base">Профиль</h3>
               <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-2xl leading-none w-8 h-8 flex items-center justify-center">×</button>
             </div>
-
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -494,7 +531,6 @@
                   <input type="number" value={form.age} onChange={e => set('age', e.target.value)} className={inputCls} />
                 </div>
               </div>
-
               <div>
                 <label className={labelCls}>Пол</label>
                 <div className="flex gap-2">
@@ -507,7 +543,6 @@
                   ))}
                 </div>
               </div>
-
               <div className="border-t border-gray-100 pt-3">
                 <div className="text-xs font-semibold text-gray-700 mb-2 uppercase tracking-wide">Вес</div>
                 <div className="grid grid-cols-3 gap-2">
@@ -525,7 +560,6 @@
                   </div>
                 </div>
               </div>
-
               <div className="border-t border-gray-100 pt-3">
                 <div className="text-xs font-semibold text-gray-700 mb-2 uppercase tracking-wide">Питание</div>
                 <div className="grid grid-cols-2 gap-2">
@@ -539,7 +573,6 @@
                   </div>
                 </div>
               </div>
-
               <div className="border-t border-gray-100 pt-3">
                 <div className="text-xs font-semibold text-gray-700 mb-2 uppercase tracking-wide">Активность в неделю</div>
                 <div className="grid grid-cols-2 gap-2">
@@ -554,7 +587,6 @@
                 </div>
               </div>
             </div>
-
             <button onClick={() => onSave(form)}
               className="w-full mt-5 bg-blue-600 text-white py-3 rounded-xl font-semibold hover:bg-blue-700 transition-colors">
               Сохранить
@@ -564,37 +596,173 @@
       );
     }
 
+    // ── AUTH SCREEN ────────────────────────────────────────────────────────
+    function AuthScreen() {
+      const [mode, setMode] = useState('login');
+      const [email, setEmail] = useState('');
+      const [password, setPassword] = useState('');
+      const [error, setError] = useState('');
+      const [success, setSuccess] = useState('');
+      const [loading, setLoading] = useState(false);
+
+      async function submit() {
+        setError(''); setSuccess(''); setLoading(true);
+        try {
+          if (mode === 'login') {
+            const { error } = await sb.auth.signInWithPassword({ email, password });
+            if (error) throw error;
+          } else {
+            const { error } = await sb.auth.signUp({ email, password });
+            if (error) throw error;
+            setSuccess('Письмо с подтверждением отправлено на ' + email + '. Проверь почту и нажми ссылку для активации.');
+          }
+        } catch (e) {
+          setError(e.message);
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      function switchMode() {
+        setMode(m => m === 'login' ? 'register' : 'login');
+        setError(''); setSuccess('');
+      }
+
+      const inputCls = 'w-full border border-gray-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 bg-white';
+
+      return (
+        <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-indigo-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm">
+            <div className="text-center mb-8 fade-in">
+              <div className="text-5xl mb-3">💪</div>
+              <h1 className="text-2xl font-bold text-gray-900">Трекер тренировок</h1>
+              <p className="text-gray-500 text-sm mt-1">
+                {mode === 'login' ? 'Войди в свой аккаунт' : 'Создай новый аккаунт'}
+              </p>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 slide-in" key={mode}>
+              {error && (
+                <div className="bg-red-50 border border-red-100 text-red-600 text-sm rounded-xl p-3 mb-4">
+                  {error}
+                </div>
+              )}
+              {success && (
+                <div className="bg-green-50 border border-green-100 text-green-700 text-sm rounded-xl p-3 mb-4">
+                  {success}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs text-gray-500 block mb-1.5">Email</label>
+                  <input type="email" value={email} onChange={e => setEmail(e.target.value)}
+                    placeholder="you@example.com" className={inputCls}
+                    onKeyDown={e => e.key === 'Enter' && submit()} />
+                </div>
+                <div>
+                  <label className="text-xs text-gray-500 block mb-1.5">Пароль</label>
+                  <input type="password" value={password} onChange={e => setPassword(e.target.value)}
+                    placeholder="минимум 6 символов" className={inputCls}
+                    onKeyDown={e => e.key === 'Enter' && submit()} />
+                </div>
+              </div>
+
+              <button onClick={submit} disabled={loading || !email || !password}
+                className={'w-full mt-5 py-3 rounded-xl font-semibold transition-colors ' +
+                  (!loading && email && password
+                    ? 'bg-blue-600 text-white hover:bg-blue-700'
+                    : 'bg-gray-100 text-gray-400 cursor-not-allowed')}>
+                {loading ? 'Загрузка...' : mode === 'login' ? 'Войти' : 'Зарегистрироваться'}
+              </button>
+
+              <div className="text-center mt-4">
+                <button onClick={switchMode} className="text-sm text-blue-500 hover:text-blue-700">
+                  {mode === 'login' ? 'Нет аккаунта? Создать' : 'Уже есть аккаунт? Войти'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     // ── APP SHELL ──────────────────────────────────────────────────────────
     function App() {
+      const [user, setUser] = useState(null);
+      const [authReady, setAuthReady] = useState(false);
+      const [dataLoading, setDataLoading] = useState(false);
       const [tab, setTab] = useState('dashboard');
-      const [data, setData] = useState(loadData);
+      const [data, setData] = useState(defaultData());
       const [showProfile, setShowProfile] = useState(false);
 
-      useEffect(() => { saveData(data); }, [data]);
+      useEffect(() => {
+        const { data: { subscription } } = sb.auth.onAuthStateChange(async (event, session) => {
+          if (session?.user) {
+            setUser(session.user);
+            if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
+              setDataLoading(true);
+              try {
+                const loaded = await loadAllData(session.user.id);
+                setData(loaded);
+              } catch (e) {
+                console.error('Load error:', e);
+              } finally {
+                setDataLoading(false);
+                setAuthReady(true);
+              }
+            }
+          } else {
+            setUser(null);
+            setData(defaultData());
+            setAuthReady(true);
+          }
+        });
+        return () => subscription.unsubscribe();
+      }, []);
 
       const mutate = useCallback((key, fn) =>
         setData(d => ({ ...d, [key]: fn(d[key]) })), []);
 
-      const add = useCallback((key, entry) =>
-        mutate(key, arr => [entry, ...arr]), [mutate]);
+      const add = useCallback(async (key, entry) => {
+        mutate(key, arr => [entry, ...arr]);
+        if (!user) return;
+        const dbEntry = key === 'reviews'
+          ? { ...reviewToDb(entry), user_id: user.id }
+          : { ...entry, user_id: user.id };
+        const { error } = await sb.from(key).insert(dbEntry);
+        if (error) console.error('Insert error:', key, error);
+      }, [mutate, user]);
 
-      const upd = useCallback((key, entry) =>
-        mutate(key, arr => arr.map(e => e.id === entry.id ? entry : e)), [mutate]);
+      const upd = useCallback(async (key, entry) => {
+        mutate(key, arr => arr.map(e => e.id === entry.id ? entry : e));
+        if (!user) return;
+        const dbEntry = key === 'reviews'
+          ? { ...reviewToDb(entry), user_id: user.id }
+          : { ...entry, user_id: user.id };
+        const { error } = await sb.from(key).update(dbEntry).eq('id', entry.id);
+        if (error) console.error('Update error:', key, error);
+      }, [mutate, user]);
 
-      const del = useCallback((key, id) =>
-        mutate(key, arr => arr.filter(e => e.id !== id)), [mutate]);
+      const del = useCallback(async (key, id) => {
+        mutate(key, arr => arr.filter(e => e.id !== id));
+        if (!user) return;
+        const { error } = await sb.from(key).delete().eq('id', id);
+        if (error) console.error('Delete error:', key, error);
+      }, [mutate, user]);
 
-      function setProfile(p) {
+      async function setProfile(p) {
         setData(d => ({ ...d, profile: p }));
         setShowProfile(false);
+        if (user) {
+          const { error } = await sb.from('profiles').upsert({ id: user.id, ...profileToDb(p) });
+          if (error) console.error('Profile upsert error:', error);
+        }
       }
 
-      // Show onboarding if no profile yet
-      if (!data.profile) {
-        return <Onboarding onComplete={p => setData(d => ({ ...d, profile: p }))} />;
+      async function doSignOut() {
+        await sb.auth.signOut();
       }
-
-      const p = data.profile;
 
       function doExport() {
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -604,20 +772,23 @@
         a.click();
       }
 
-      function doImport(e) {
-        const file = e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = ev => {
-          try {
-            setData(Object.assign(defaultData(), JSON.parse(ev.target.result)));
-            alert('Импортировано!');
-          } catch (_) { alert('Ошибка файла'); }
-        };
-        reader.readAsText(file);
-        e.target.value = '';
+      // Loading spinner
+      if (!authReady || dataLoading) {
+        return (
+          <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+            <div className="text-center fade-in">
+              <div className="text-5xl mb-4">💪</div>
+              <div className="text-gray-500 text-sm">{!authReady ? 'Загрузка...' : 'Загружаем ваши данные...'}</div>
+            </div>
+          </div>
+        );
       }
 
+      if (!user) return <AuthScreen />;
+
+      if (!data.profile) return <Onboarding onComplete={setProfile} />;
+
+      const p = data.profile;
       const tabs = ['dashboard', 'training', 'nutrition', 'weight', 'cardio', 'review'];
       const tabLabels = { dashboard: 'Дашборд', training: 'Тренировки', nutrition: 'Питание',
         weight: 'Вес', cardio: 'Кардио', review: 'Неделя' };
@@ -635,8 +806,7 @@
                 {p.name && <span className="text-sm text-gray-400">· {p.name}</span>}
               </div>
               <div className="flex gap-1.5">
-                <button onClick={() => setShowProfile(true)}
-                  title="Профиль"
+                <button onClick={() => setShowProfile(true)} title="Профиль"
                   className="text-gray-400 hover:text-gray-600 w-8 h-8 flex items-center justify-center rounded-lg hover:bg-gray-100 transition-colors text-base">
                   ⚙️
                 </button>
@@ -644,9 +814,10 @@
                   className="text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 text-gray-500 hover:bg-gray-50">
                   Экспорт
                 </button>
-                <label className="text-xs border border-gray-200 rounded-lg px-2.5 py-1.5 text-gray-500 hover:bg-gray-50 cursor-pointer">
-                  Импорт<input type="file" accept=".json" onChange={doImport} className="hidden" />
-                </label>
+                <button onClick={doSignOut}
+                  className="text-xs border border-red-100 rounded-lg px-2.5 py-1.5 text-red-400 hover:bg-red-50">
+                  Выйти
+                </button>
               </div>
             </div>
             <div className="max-w-2xl mx-auto flex overflow-x-auto border-t border-gray-100">
@@ -1218,7 +1389,6 @@
       const allDates = [...data.workouts, ...data.cardio, ...data.nutrition, ...data.weights].map(e => e.date);
       const mondays = [...new Set([mon, ...allDates.map(getMondayOf)])].sort((a, b) => b.localeCompare(a)).slice(0, 10);
 
-      // Weekly trend chart data (all weeks with data)
       const allChartMondays = [...new Set([
         ...data.weights.map(e => getMondayOf(e.date)),
         ...data.nutrition.map(e => getMondayOf(e.date)),
@@ -1324,7 +1494,6 @@
               ))}
           </div>
 
-          {/* Weekly trend charts */}
           {weeklyWeightChart.length >= 2 && (
             <div className="bg-white rounded-xl border border-gray-200 p-4">
               <div className="text-xs font-semibold text-gray-700 uppercase tracking-wide mb-1">Вес по неделям</div>
