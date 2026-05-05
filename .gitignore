@@ -1,0 +1,19 @@
+node_modules/
+dist/
+dist-ssr/
+.local
+.env
+.env.local
+.vite/
+.DS_Store
+*.log
+
+# Vite/build tooling (not needed for GitHub Pages)
+src/
+vite.config.ts
+tsconfig*.json
+postcss.config.js
+tailwind.config.js
+package.json
+package-lock.json
+serve.js
